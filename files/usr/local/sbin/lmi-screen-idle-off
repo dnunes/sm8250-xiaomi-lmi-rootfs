@@ -1,0 +1,4 @@
+#!/bin/sh
+# Turn the backlight off a while after boot (OLED panel; headless hub). The power key toggles it back on.
+sleep "${LMI_SCREEN_OFF_DELAY:-120}"
+exec /usr/local/bin/lmi-power backlight off

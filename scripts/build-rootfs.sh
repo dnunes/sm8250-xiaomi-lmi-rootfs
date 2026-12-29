@@ -11,7 +11,6 @@ FORCE=${FORCE:-0}
 PACKAGES=${PACKAGES:-systemd-sysv udev dbus login bash util-linux e2fsprogs procps iproute2 kmod sudo ca-certificates linux-firmware pciutils iw rfkill wireless-regdb bluez bluetooth wpasupplicant openssh-server systemd-resolved python3 libdrm2 libgbm1 libegl1 libgles2 libgl1-mesa-dri mesa-utils kmscube libdrm-tests drm-info}
 FIRMWARE_SRC_DIR=${FIRMWARE_SRC_DIR:-"$REPO_ROOT/local/firmware"}
 LOCAL_ENV=${LOCAL_ENV:-"$REPO_ROOT/local/rootfs.env"}
-SSH_AUTHORIZED_KEYS=${SSH_AUTHORIZED_KEYS:-"$REPO_ROOT/local/authorized_keys"}
 WIFI_COUNTRY=${WIFI_COUNTRY:-CN}
 
 require_cmd() {
@@ -249,7 +248,7 @@ print("network={\n\tssid=%s\n\tpsk=%s\n}" % (ssid.hex(), key))'
   ln -sf /run/systemd/resolve/stub-resolv.conf "$WORK_DIR/etc/resolv.conf"
 }
 
-install_ssh_authorized_keys() {
+configure_ssh() {
   mkdir -p "$WORK_DIR/etc/ssh/sshd_config.d"
   cat > "$WORK_DIR/etc/ssh/sshd_config.d/lmi.conf" <<'EOF'
 PermitRootLogin prohibit-password
@@ -264,16 +263,12 @@ EOF
 After=lmi-wireless-reprobe.service
 EOF
 
-  if [ -e "$SSH_AUTHORIZED_KEYS" ]; then
-    install -d -m 0700 "$WORK_DIR/root/.ssh"
-    install -m 0600 "$SSH_AUTHORIZED_KEYS" "$WORK_DIR/root/.ssh/authorized_keys"
-  else
-    printf 'ssh authorized_keys not found, key login will be unavailable: %s\n' "$SSH_AUTHORIZED_KEYS"
-  fi
+  # No key is baked in: first access is root with the first-boot passphrase (lmi-root-password-init);
+  # the owner then installs a key (ssh-copy-id) and runs lmi-ssh-key-only.
 }
 
 configure_networking
-install_ssh_authorized_keys
+configure_ssh
 
 printf 'lmi-ubuntu\n' > "$WORK_DIR/etc/hostname"
 cat > "$WORK_DIR/etc/hosts" <<'EOF'
@@ -296,12 +291,7 @@ HandlePowerKey=ignore
 HandlePowerKeyLongPress=ignore
 EOF
 
-mkdir -p "$WORK_DIR/etc/systemd/system/getty@tty1.service.d"
-cat > "$WORK_DIR/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<'EOF'
-[Service]
-ExecStart=
-ExecStart=-/sbin/agetty --autologin root --noclear %I $TERM
-EOF
+# No console autologin: root gets a 3-word first-boot passphrase shown on the console login screen.
 
 cat > "$WORK_DIR/usr/local/sbin/lmi-firstboot-report" <<'EOF'
 #!/bin/sh
@@ -920,13 +910,19 @@ StandardError=journal+console
 WantedBy=multi-user.target
 EOF
 
-mkdir -p "$WORK_DIR/etc/systemd/system/serial-getty@ttyGS0.service.d"
-cat > "$WORK_DIR/etc/systemd/system/serial-getty@ttyGS0.service.d/autologin.conf" <<'EOF'
-[Service]
-ExecStart=
-ExecStart=-/sbin/agetty --autologin root --noclear %I 115200 linux
-Type=idle
-EOF
+install_hub_files() {
+  install -D -m 0755 "$REPO_ROOT/files/usr/local/sbin/lmi-root-password-init" "$WORK_DIR/usr/local/sbin/lmi-root-password-init"
+  install -D -m 0755 "$REPO_ROOT/files/usr/local/sbin/lmi-set-root-password" "$WORK_DIR/usr/local/sbin/lmi-set-root-password"
+  install -D -m 0755 "$REPO_ROOT/files/usr/local/sbin/lmi-ssh-key-only" "$WORK_DIR/usr/local/sbin/lmi-ssh-key-only"
+  install -D -m 0755 "$REPO_ROOT/files/usr/local/sbin/lmi-screen-idle-off" "$WORK_DIR/usr/local/sbin/lmi-screen-idle-off"
+  install -D -m 0644 "$REPO_ROOT/files/usr/local/share/lmi/eff_large_wordlist.txt" "$WORK_DIR/usr/local/share/lmi/eff_large_wordlist.txt"
+  install -D -m 0644 "$REPO_ROOT/files/usr/local/share/lmi/README.md" "$WORK_DIR/usr/local/share/lmi/README.md"
+  install -D -m 0644 "$REPO_ROOT/files/etc/systemd/system/lmi-root-password-init.service" "$WORK_DIR/etc/systemd/system/lmi-root-password-init.service"
+  install -D -m 0644 "$REPO_ROOT/files/etc/systemd/system/lmi-screen-idle-off.service" "$WORK_DIR/etc/systemd/system/lmi-screen-idle-off.service"
+  install -D -m 0644 "$REPO_ROOT/files/etc/profile.d/lmi-root-password-warning.sh" "$WORK_DIR/etc/profile.d/lmi-root-password-warning.sh"
+}
+
+install_hub_files
 
 mkdir -p "$WORK_DIR/etc/systemd/system/multi-user.target.wants" "$WORK_DIR/etc/systemd/system/getty.target.wants" "$WORK_DIR/etc/lmi"
 touch "$WORK_DIR/etc/lmi/no-autoreboot"
@@ -936,6 +932,8 @@ ln -sf /etc/systemd/system/lmi-wireless-reprobe.service "$WORK_DIR/etc/systemd/s
 ln -sf /etc/systemd/system/lmi-wifi-connect.service "$WORK_DIR/etc/systemd/system/multi-user.target.wants/lmi-wifi-connect.service"
 ln -sf /etc/systemd/system/lmi-power-keysd.service "$WORK_DIR/etc/systemd/system/multi-user.target.wants/lmi-power-keysd.service"
 ln -sf /etc/systemd/system/lmi-powerd.service "$WORK_DIR/etc/systemd/system/multi-user.target.wants/lmi-powerd.service"
+ln -sf /etc/systemd/system/lmi-root-password-init.service "$WORK_DIR/etc/systemd/system/multi-user.target.wants/lmi-root-password-init.service"
+ln -sf /etc/systemd/system/lmi-screen-idle-off.service "$WORK_DIR/etc/systemd/system/multi-user.target.wants/lmi-screen-idle-off.service"
 ln -sf /lib/systemd/system/systemd-networkd.service "$WORK_DIR/etc/systemd/system/multi-user.target.wants/systemd-networkd.service"
 ln -sf /lib/systemd/system/systemd-resolved.service "$WORK_DIR/etc/systemd/system/multi-user.target.wants/systemd-resolved.service"
 ln -sf /lib/systemd/system/ssh.service "$WORK_DIR/etc/systemd/system/multi-user.target.wants/ssh.service"
@@ -945,7 +943,7 @@ for target in sleep.target suspend.target hibernate.target hybrid-sleep.target; 
   ln -sf /dev/null "$WORK_DIR/etc/systemd/system/$target"
 done
 
-run_chroot 'passwd -d root'
+run_chroot 'passwd -l root'
 run_chroot 'apt-get clean'
 
 rm -f "$WORK_DIR/usr/sbin/policy-rc.d"

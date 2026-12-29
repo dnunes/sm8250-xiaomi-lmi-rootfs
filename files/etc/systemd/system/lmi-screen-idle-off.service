@@ -1,0 +1,10 @@
+[Unit]
+Description=LMI turn the screen backlight off after boot
+After=lmi-power-keysd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/lmi-screen-idle-off
+
+[Install]
+WantedBy=multi-user.target

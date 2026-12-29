@@ -1,0 +1,14 @@
+#!/bin/sh
+# Switch SSH to key-only logins, but only if root has at least one key, so nobody gets locked out.
+set -eu
+[ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
+if ! grep -qsE '^(ssh-|ecdsa-|sk-)' /root/.ssh/authorized_keys; then
+  echo "No key in /root/.ssh/authorized_keys; refusing to disable password logins." >&2
+  echo "From your computer: ssh-copy-id root@<this-host>, then run lmi-ssh-key-only again." >&2
+  exit 1
+fi
+mkdir -p /etc/lmi
+touch /etc/lmi/ssh-key-only
+rm -f /etc/ssh/sshd_config.d/00-lmi-first-boot-password.conf
+systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+echo "SSH now accepts keys only (password logins disabled)."
