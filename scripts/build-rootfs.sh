@@ -101,12 +101,12 @@ mknod -m 666 "$WORK_DIR/dev/random" c 1 8
 mknod -m 666 "$WORK_DIR/dev/urandom" c 1 9
 mknod -m 666 "$WORK_DIR/dev/tty" c 5 0
 mknod -m 600 "$WORK_DIR/dev/console" c 5 1
-mknod -m 666 "$WORK_DIR/dev/ptmx" c 5 2
+ln -sf pts/ptmx "$WORK_DIR/dev/ptmx"
 ln -sf /proc/self/fd "$WORK_DIR/dev/fd"
 ln -sf /proc/self/fd/0 "$WORK_DIR/dev/stdin"
 ln -sf /proc/self/fd/1 "$WORK_DIR/dev/stdout"
 ln -sf /proc/self/fd/2 "$WORK_DIR/dev/stderr"
-mount -t devpts devpts "$WORK_DIR/dev/pts"
+mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5 devpts "$WORK_DIR/dev/pts"
 mount -t tmpfs tmpfs "$WORK_DIR/run"
 
 run_chroot() {
@@ -127,6 +127,10 @@ cat > "$WORK_DIR/usr/sbin/policy-rc.d" <<'EOF'
 exit 101
 EOF
 chmod 0755 "$WORK_DIR/usr/sbin/policy-rc.d"
+
+# Do not let dpkg depend on a pty: under qemu-user chroots posix_openpt can fail and apt may hang.
+mkdir -p "$WORK_DIR/etc/apt/apt.conf.d"
+printf 'Dpkg::Use-Pty "0";\n' > "$WORK_DIR/etc/apt/apt.conf.d/90-no-pty"
 
 run_chroot 'apt-get update'
 run_chroot "env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES"
@@ -229,7 +233,14 @@ EOF
       printf 'ctrl_interface=DIR=/run/wpa_supplicant\n'
       printf 'update_config=1\n'
       printf 'country=%s\n\n' "$WIFI_COUNTRY"
-      printf '%s\n' "$WIFI_PSK" | chroot "$WORK_DIR" /usr/bin/qemu-aarch64-static /usr/bin/wpa_passphrase "$WIFI_SSID" | grep -v '^[[:space:]]*#psk='
+      # Derive the WPA2 PSK on the host (same as wpa_passphrase: PBKDF2-HMAC-SHA1, 4096 rounds, 32 bytes).
+      # wpa_passphrase 2.11 aborts with "tcgetattr" when the passphrase comes from a non-tty stdin.
+      # Values go through the environment, never argv; only the derived key is written.
+      WIFI_SSID="$WIFI_SSID" WIFI_PSK="$WIFI_PSK" python3 -I -c 'import hashlib, os, sys
+ssid = os.environ["WIFI_SSID"].encode(); psk = os.environ["WIFI_PSK"].encode()
+if not 8 <= len(psk) <= 63: sys.exit("WIFI_PSK must be 8..63 characters")
+key = hashlib.pbkdf2_hmac("sha1", psk, ssid, 4096, 32).hex()
+print("network={\n\tssid=%s\n\tpsk=%s\n}" % (ssid.hex(), key))'
     } > "$TMP_CONF"
     install -m 0600 "$TMP_CONF" "$WORK_DIR/etc/wpa_supplicant/lmi-wifi.conf"
     rm -f "$TMP_CONF"
